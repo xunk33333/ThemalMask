@@ -214,7 +214,7 @@ class Trainer:
                 # select the action from the solution
                 a, a_logp = sol[t], 0.0
             else:
-                a, a_logp = agent.select_action(s, t, env)
+                a, a_logp = agent.select_action(s, t)
 
             s_, r, done, info = env.step(a)
             placement.append(a)

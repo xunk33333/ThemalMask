@@ -76,17 +76,10 @@ class Actor(nn.Module):
 
         self.time_embedding = nn.Embedding(num_macros_to_place, 32)
     
-    def __call__(self, s, t, env, *args: Any, **kwds: Any) -> Tuple[Distribution, Tensor, Tensor]:
+    def __call__(self, s, t, *args: Any, **kwds: Any) -> Tuple[Distribution, Tensor, Tensor]:
         logits = self.forward(s, t)
-        rotate_distr = Categorical(torch.softmax(logits[:, -4:],dim=-1))
-        rotate_action = rotate_distr.sample()
-        rotate_log_prob = rotate_distr.log_prob(rotate_action.squeeze())
-
-        #calculate the masks
-        position_mask = env.calc_position_mask4agent()
-
-        distr, pi_distr, action_distr, pi_distr_nomask = self.get_distr(logits, position_mask=position_mask, wire_mask=wire_mask)
-        return distr, pi_distr, action_distr, pi_distr_nomask, rotate_action, rotate_log_prob
+        distr, pi_distr, action_distr, pi_distr_nomask = self.get_distr(logits, position_mask=kwds['position_mask'], wire_mask=kwds['wire_mask'])
+        return distr, pi_distr, action_distr, pi_distr_nomask
 
     def forward(self, s, t):   # [B, 3, 256, 256]
         
@@ -119,7 +112,8 @@ class Actor(nn.Module):
 
         feature_8 = self.conv_8(feature_7)   # [B, 1, 128, 128]
         
-        return torch.cat([torch.reshape(feature_8, [-1, self.grid * self.grid]), rotate_logits], dim=-1)
+        # return torch.cat([torch.reshape(feature_8, [-1, self.grid * self.grid]), rotate_logits], dim=-1)
+        return torch.reshape(feature_8, [-1, self.grid * self.grid])
 
     def get_distr(self,
         logits: Tensor,
@@ -131,16 +125,17 @@ class Actor(nn.Module):
         greedy_mask = torch.where(mask == wire_min, 0.0, - 1e10).view([-1, self.grid * self.grid])
 
         action_mask = torch.reshape(position_mask >= 0.5, [-1, self.grid * self.grid])
-        pi_distr = torch.where(action_mask, - 1e10, logits[:, :-4])  # [B, grid * grid]
+        pi_distr = torch.where(action_mask, - 1e10, logits)
         greedy_distr = pi_distr + greedy_mask
         pi_distr = torch.softmax(pi_distr, dim=-1)
         
-        pi_distr_no_mask = torch.softmax(logits[:, :-4], dim=-1)
+        pi_distr_no_mask = torch.softmax(logits, dim=-1)
         
         greedy_distr = torch.softmax(greedy_distr, dim=-1)
 
         action_distr = greedy_distr
         distr = Categorical(action_distr)
+
         return distr, pi_distr, action_distr, pi_distr_no_mask
 
 
@@ -259,7 +254,7 @@ class Agent:
         self.actor_net.grid_points = self.grid_points
     
     @torch.no_grad()
-    def select_action(self, state: Tensor, time_step:int, env):
+    def select_action(self, state: Tensor, time_step:int):
         
         state = state.unsqueeze(0).to(self.device)
         canvas = state[:,0]
@@ -268,11 +263,11 @@ class Agent:
         time_step = torch.LongTensor([time_step]).to(self.device)
 
         self.actor_net.eval()
-        distr, pi_prob, a_prob, pi_prob_nomask, rotate_action, rotate_log_prob = self.actor_net(state, time_step, env)
+        distr, pi_prob, a_prob, pi_prob_nomask = self.actor_net(state, time_step, position_mask=position_mask, wire_mask=wire_mask)
         action = distr.sample()
         action_log_prob = distr.log_prob(action.squeeze()) #a_prob.log().flatten()[action]
 
-        return (action.item(), rotate_action.item()), action_log_prob.item() + rotate_log_prob.item()
+        return action.item(), action_log_prob.item()
 
     @torch.no_grad()
     def act_greedy(self, state: Tensor):

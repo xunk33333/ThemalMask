@@ -57,13 +57,10 @@ class ChipletEnvironment:
     def step(self, action):
         canvas, wire_mask, position_mask = self.state[0], self.state[1], self.state[2]
 
-        pos_x = round(action[0] // self.grid)
-        pos_y = round(action[0] % self.grid)
+        pos_x = round(action // self.grid)
+        pos_y = round(action % self.grid)
         size_x = self.size_x[self.t]
         size_y = self.size_y[self.t]
-
-        if action[1] == 1 or action[1] == 3:  # Rotate the macro
-            size_x, size_y = size_y, size_x
             
         # place the macro
         canvas[pos_x: pos_x + size_x, pos_y: pos_y + size_y] = 1.0
