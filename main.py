@@ -214,7 +214,7 @@ class Trainer:
                 # select the action from the solution
                 a, a_logp = sol[t], 0.0
             else:
-                a, a_logp = agent.select_action(s, t)
+                a, a_logp = agent.select_action(s, t, env)
 
             s_, r, done, info = env.step(a)
             placement.append(a)
@@ -246,7 +246,7 @@ class Trainer:
                 
             s = s_
 
-        return hpwl * env.ratio / 1e5, sol_id, solution, placement
+        return hpwl * env.ratio, sol_id, solution, placement
 
 
 @hydra.main(version_base=None, config_path="conf", config_name="main")
@@ -281,7 +281,7 @@ def main(config: DictConfig):
     # instantiate agent, environment and trainer
     agent: Agent = hydra.utils.instantiate(config.agent)
     agent.set_up(device, tb_writer)
-    env: Environment = hydra.utils.instantiate(config.env)
+    env = hydra.utils.instantiate(config.env)
     trainer: Trainer = hydra.utils.instantiate(config.trainer)
     trainer.setup_tb_writer(tb_writer)
 

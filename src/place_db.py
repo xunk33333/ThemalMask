@@ -246,7 +246,8 @@ class PlaceDB():
         else:
             self.node_id_to_name = rank_macros(self, rank_mode)
 
-    def __init__(self, system):
+    @classmethod
+    def init_with_system(self, system):
         
         self.node_info = {}
         self.node_info_raw_id_name = {}
@@ -272,9 +273,13 @@ class PlaceDB():
                 net_name = f"net_{i}"
                 self.net_info[net_name] = {
                     "id": i,
-                    "nodes": dict(((self.node_id_to_name[j],{"x_offset": system.width[j]/2 + system.hubump[j], "y_offset": system.height[j]/2 + system.hubump[j]}) for j in range(i,system.chiplet_count) if system.connection_matrix[i][j] > 0))
-                    .update(self.node_id_to_name[i],{"x_offset": system.width[i]/2 + system.hubump[i], "y_offset": system.height[i]/2 + system.hubump[i]}),
                     "ports": {}
                 }
+                nodes_list = [(self.node_id_to_name[j],{"x_offset": system.width[j]/2 + system.hubump[j], "y_offset": system.height[j]/2 + system.hubump[j]}) for j in range(i,system.chiplet_count) if system.connection_matrix[i][j] > 0]
+                nodes_list.append((self.node_id_to_name[i], {"x_offset": system.width[i]/2 + system.hubump[i], "y_offset": system.height[i]/2 + system.hubump[i]}))
+                self.net_info[net_name]["nodes"] = dict(nodes_list)
+                    
         self.net_cnt = len(self.net_info)
         self.node_to_net_dict = get_node_to_net_dict(self.node_info, self.net_info)
+
+        return self
