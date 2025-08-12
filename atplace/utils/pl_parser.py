@@ -7,8 +7,8 @@ import typing
 from typing import Union, List
 from argparse import ArgumentParser
 
-from utils.uscs_parser import word_split, blank_line
-from utils.uscs_parser import Modules
+from atplace.utils.uscs_parser import word_split, blank_line
+from atplace.utils.uscs_parser import Modules
 
 
 def parse_pl(lines: list[str], i: int, modules: Modules) -> bool:

@@ -246,7 +246,7 @@ class Trainer:
                 
             s = s_
 
-        return hpwl * env.ratio, sol_id, solution, placement
+        return hpwl * env.ratio / 1e5, sol_id, solution, placement
 
 
 @hydra.main(version_base=None, config_path="conf", config_name="main")

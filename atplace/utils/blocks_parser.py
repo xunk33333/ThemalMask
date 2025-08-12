@@ -7,8 +7,8 @@ import re
 from argparse import ArgumentParser
 from typing import Union, List
 
-from utils.uscs_parser import word_split, blank_line
-from utils.uscs_parser import Modules, Headers
+from atplace.utils.uscs_parser import word_split, blank_line
+from atplace.utils.uscs_parser import Modules, Headers
 
 
 def parse_terminals(lines: list[str], i: int, modules: Modules):

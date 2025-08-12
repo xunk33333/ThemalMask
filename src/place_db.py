@@ -102,6 +102,15 @@ def read_pl_file(pl_file, node_info):
     fopen.close()
     return min(max_height, max_width), min(max_height, max_width)
 
+def parse_power_file(power_file):
+    power_info = {}
+    with open(power_file) as f:
+        for line in f:
+            if line.strip():
+                node, power = line.strip().split()
+                power_info[node] = float(power)
+    return power_info
+
 def rank_macros(placedb, rank_mode: int=1):
     
     node_id_ls = list(placedb.node_info.keys()).copy()
@@ -246,40 +255,84 @@ class PlaceDB():
         else:
             self.node_id_to_name = rank_macros(self, rank_mode)
 
-    @classmethod
-    def init_with_system(self, system):
-        
-        self.node_info = {}
-        self.node_info_raw_id_name = {}
-        self.node_cnt = system.chiplet_count
-        
-        # Initialize node_info for each chiplet
-        for i in range(system.chiplet_count):
-            node_name = f"chiplet_{i}"
-            self.node_info[node_name] = {
-                "x": system.width[i] + 2*system.hubump[i],
-                "y": system.height[i] + 2*system.hubump[i],
-                "raw_x": system.x[i],
-                "raw_y": system.y[i]
-            }
-            self.node_info_raw_id_name[i] = node_name
-            
-        self.node_id_to_name = list(self.node_info.keys())
+    @staticmethod
+    def parse_intpsize(intpsize_file):
+        """Parse .intpsize file to get interposer size"""
+        with open(intpsize_file) as f:
+            return float(f.read().strip())
 
+    @classmethod
+    def init_with_atplace_case(cls, case_dir):
+        """Initialize PlaceDB from atplace case directory"""
+        self = cls.__new__(cls)
+        
+        # Parse intpsize file
+        case_name = os.path.basename(case_dir)
+        intpsize_file = os.path.join(case_dir, f"{case_name}.intpsize")
+        self.intp_size = cls.parse_intpsize(intpsize_file)
+        
+        # Parse blocks file
+        from atplace.utils.blocks_parser import parse_blocks
+        blocks_file = os.path.join(case_dir, os.path.basename(case_dir) + ".blocks")
+        blocks_data, _ = parse_blocks({'filename_blocks': blocks_file})
+        
+        # Parse nets file
+        from atplace.utils.nets_parser import parse_nets
+        nets_file = os.path.join(case_dir, os.path.basename(case_dir) + ".nets")
+        nets_data, _ = parse_nets({'filename_nets': nets_file})
+        
+        # Parse pl file
+        from atplace.utils.pl_parser import parse_pls
+        pl_file = os.path.join(case_dir, os.path.basename(case_dir) + ".pl")
+        pl_data = parse_pls({'filename_pl': pl_file})
+        
+        # Parse power file
+        power_file = os.path.join(case_dir, os.path.basename(case_dir) + ".power")
+        self.power_info = parse_power_file(power_file)
+        
+        # Process blocks data to node_info
+        self.node_info = {}
+        for  id ,(node_name, module) in enumerate(blocks_data['Modules'].items()):
+            rect = module['rectangles'][0]
+            self.node_info[node_name] = {
+                'id': id,
+                'x': rect[2],  # width (um)
+                'y': rect[3],  # height (um)
+                'center_x': rect[0],  # center x (um)
+                'center_y': rect[1],  # center y (um)
+                'fixed': module.get('fixed', False)
+            }
+        
+        # Process nets data to net_info
         self.net_info = {}
-        # Initialize net_info
-        for i in range(system.chiplet_count):
-            if sum(system.connection_matrix[i][i:]) > 0:
-                net_name = f"net_{i}"
-                self.net_info[net_name] = {
-                    "id": i,
-                    "ports": {}
+        for i, net in enumerate(nets_data['Nets']):
+            net_name = f"net_{i}"
+            self.net_info[net_name] = {
+                'id': i,
+                'nodes': {
+                    conn[0]: {
+                        'x_offset': float(conn[1]),  # um
+                        'y_offset': float(conn[2])   # um
+                    } for conn in net
                 }
-                nodes_list = [(self.node_id_to_name[j],{"x_offset": system.width[j]/2 + system.hubump[j], "y_offset": system.height[j]/2 + system.hubump[j]}) for j in range(i,system.chiplet_count) if system.connection_matrix[i][j] > 0]
-                nodes_list.append((self.node_id_to_name[i], {"x_offset": system.width[i]/2 + system.hubump[i], "y_offset": system.height[i]/2 + system.hubump[i]}))
-                self.net_info[net_name]["nodes"] = dict(nodes_list)
-                    
+            }
+        
+        # Process pl data
+        # self.max_height = 0
+        # self.max_width = 0
+        # for node_name, placement in pl_data['Modules'].items():
+        #     if node_name in self.node_info:
+        #         self.node_info[node_name]['raw_x'] = placement['center'][0]
+        #         self.node_info[node_name]['raw_y'] = placement['center'][1]
+        #         self.max_height = max(self.max_height, 
+        #                             self.node_info[node_name]['x'] + placement['center'][0])
+        #         self.max_width = max(self.max_width, 
+        #                            self.node_info[node_name]['y'] + placement['center'][1])
+        
+        # Initialize other properties
+        self.node_cnt = len(self.node_info)
         self.net_cnt = len(self.net_info)
         self.node_to_net_dict = get_node_to_net_dict(self.node_info, self.net_info)
-
+        self.node_id_to_name = list(self.node_info.keys())
+        
         return self

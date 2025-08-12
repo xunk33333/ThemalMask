@@ -13,12 +13,12 @@
             "args": "benchmark@_global_=adaptec1"
         },
         {
-            "name": "micro150",
+            "name": "atplaceCase1",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/main.py",
             "console": "integratedTerminal",
-            "args": "benchmark@_global_=micro150"
+            "args": "benchmark@_global_=atplaceCase1"
         },
         {
             "name": "test",

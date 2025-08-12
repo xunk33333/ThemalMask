@@ -2,7 +2,7 @@ import configparser
 import getopt
 import os, sys, time
 from src.passive_interposer import PassiveInterposer
-import src.routing
+# import src.routing
 
 def get_intp_types():
 	return ['passive']

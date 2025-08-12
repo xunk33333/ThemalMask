@@ -12,9 +12,8 @@ class ChipletEnvironment:
         num_macros_to_place,
         grid,
     ):
-
-        system = read_config(case)
-        placedb = PlaceDB.init_with_system(system)
+        # Initialize from atplace case directory
+        placedb = PlaceDB.init_with_atplace_case(case)
         self.placedb = placedb
         
         self.num_macros = placedb.node_cnt
@@ -25,7 +24,7 @@ class ChipletEnvironment:
         
         self.num_macros_to_place = num_macros_to_place
         self.grid = grid
-        self.ratio = system.intp_size / self.grid
+        self.ratio = self.placedb.intp_size / self.grid
         
         self.size_x = [max(1, math.ceil(self.placedb.node_info[node_name]
                            ['x'] / self.ratio)) for node_name in self.macro_name_list]
@@ -77,7 +76,7 @@ class ChipletEnvironment:
         reward = - hpwl_increment / self.reward_scale
 
         if position_mask[pos_x][pos_y] == 1:
-            reward = -1
+            reward = -10
             logging.info("INVALID ACTION.")
 
         node_name = self.macro_name_list[self.t]

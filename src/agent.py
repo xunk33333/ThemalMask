@@ -120,7 +120,7 @@ class Actor(nn.Module):
         position_mask: Tensor, wire_mask: Tensor
     ):
 
-        mask = torch.where(position_mask > 0.5, torch.inf, wire_mask).reshape([-1, self.grid * self.grid])
+        mask = torch.where(position_mask >= 0.5, torch.inf, wire_mask).reshape([-1, self.grid * self.grid])
         wire_min = mask.min(dim=-1, keepdim=True)[0]
         greedy_mask = torch.where(mask == wire_min, 0.0, - 1e10).view([-1, self.grid * self.grid])
 

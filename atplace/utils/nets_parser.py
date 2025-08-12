@@ -7,8 +7,8 @@ import typing
 from typing import Union, List
 from argparse import ArgumentParser
 
-from utils.uscs_parser import word_split, blank_line
-from utils.uscs_parser import Net, Nets, Headers
+from atplace.utils.uscs_parser import word_split, blank_line
+from atplace.utils.uscs_parser import Net, Nets, Headers
 
 
 def parse_header(lines: list[str], i: int, headers: Headers):
