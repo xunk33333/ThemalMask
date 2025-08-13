@@ -17,7 +17,7 @@ class Actor(nn.Module):
 
         self.conv_1 = nn.Sequential(
             nn.AvgPool2d(kernel_size=int(grid / 128), stride=int(grid / 128)),
-            nn.Conv2d(3, 8, kernel_size=3, stride=1, padding=1),
+            nn.Conv2d(9, 8, kernel_size=3, stride=1, padding=1),
             nn.ReLU(),
         )
         self.pool_1 = nn.MaxPool2d(kernel_size=2, stride=2)
@@ -76,10 +76,10 @@ class Actor(nn.Module):
 
         self.time_embedding = nn.Embedding(num_macros_to_place, 32)
     
-    def __call__(self, s, t, *args: Any, **kwds: Any) -> Tuple[Distribution, Tensor, Tensor]:
-        logits = self.forward(s, t)
-        distr, pi_distr, action_distr, pi_distr_nomask = self.get_distr(logits, position_mask=kwds['position_mask'], wire_mask=kwds['wire_mask'])
-        return distr, pi_distr, action_distr, pi_distr_nomask
+    # def __call__(self, s, t, *args: Any, **kwds: Any) -> Tuple[Distribution, Tensor, Tensor]:
+    #     logits = self.forward(s, t)
+    #     distr, pi_distr, action_distr, pi_distr_nomask = self.get_distr(logits, position_mask=kwds['position_mask'], wire_mask=kwds['wire_mask'])
+    #     return distr, pi_distr, action_distr, pi_distr_nomask
 
     def forward(self, s, t):   # [B, 3, 256, 256]
         
@@ -112,31 +112,42 @@ class Actor(nn.Module):
 
         feature_8 = self.conv_8(feature_7)   # [B, 1, 128, 128]
         
-        # return torch.cat([torch.reshape(feature_8, [-1, self.grid * self.grid]), rotate_logits], dim=-1)
-        return torch.reshape(feature_8, [-1, self.grid * self.grid])
+        return (
+            torch.reshape(feature_8, [-1, self.grid * self.grid]),  # position logits
+            rotate_logits  # rotation logits
+        )
 
     def get_distr(self,
-        logits: Tensor,
-        position_mask: Tensor, wire_mask: Tensor
+        pos_logits: Tensor,
+        rot_logits: Tensor,
+        position_masks: Tensor,  # [B,4,grid,grid]
+        wire_masks: Tensor       # [B,4,grid,grid]
     ):
-
-        mask = torch.where(position_mask >= 0.5, torch.inf, wire_mask).reshape([-1, self.grid * self.grid])
-        wire_min = mask.min(dim=-1, keepdim=True)[0]
-        greedy_mask = torch.where(mask == wire_min, 0.0, - 1e10).view([-1, self.grid * self.grid])
-
-        action_mask = torch.reshape(position_mask >= 0.5, [-1, self.grid * self.grid])
-        pi_distr = torch.where(action_mask, - 1e10, logits)
-        greedy_distr = pi_distr + greedy_mask
-        pi_distr = torch.softmax(pi_distr, dim=-1)
+        batch_size = position_masks.size(0)
         
-        pi_distr_no_mask = torch.softmax(logits, dim=-1)
+        # calculate position distributions for each rotation
+        pos_dists = []
+        greedy_pos_dists = []
         
-        greedy_distr = torch.softmax(greedy_distr, dim=-1)
-
-        action_distr = greedy_distr
-        distr = Categorical(action_distr)
-
-        return distr, pi_distr, action_distr, pi_distr_no_mask
+        for rot in range(4):
+            # get the mask for the current rotation
+            pos_mask = torch.where(position_masks[:,rot] >= 0.5, torch.inf, wire_masks[:,rot])
+            pos_mask = pos_mask.reshape([batch_size, -1])  # [B, grid*grid]
+            
+            wire_min = pos_mask.min(dim=-1, keepdim=True)[0]
+            greedy_mask = torch.where(pos_mask == wire_min, 0.0, -1e10).view([batch_size, -1])
+            
+            pos_action_mask = torch.reshape(position_masks[:,rot] >= 0.5, [batch_size, -1])
+            pos_pi_distr = torch.where(pos_action_mask, -1e10, pos_logits)
+            pos_greedy_distr = pos_pi_distr + greedy_mask
+            
+            pos_dists.append(Categorical(logits=pos_pi_distr))
+            greedy_pos_dists.append(Categorical(logits=pos_greedy_distr))
+        
+        # process rotation distribution
+        rot_distr = Categorical(logits=rot_logits)
+        
+        return greedy_pos_dists, rot_distr
 
 
 class Critic(nn.Module):
@@ -145,7 +156,7 @@ class Critic(nn.Module):
 
         self.conv_1 = nn.Sequential(
             nn.AvgPool2d(kernel_size=int(grid / 128), stride=int(grid / 128)),
-            nn.Conv2d(3, 8, kernel_size=3, stride=1, padding=1),
+            nn.Conv2d(9, 8, kernel_size=3, stride=1, padding=1),
             nn.GELU(),
         )
         self.pool_1 = nn.MaxPool2d(kernel_size=2, stride=2)
@@ -255,29 +266,49 @@ class Agent:
     
     @torch.no_grad()
     def select_action(self, state: Tensor, time_step:int):
-        
         state = state.unsqueeze(0).to(self.device)
-        canvas = state[:,0]
-        wire_mask = state[:,1]
-        position_mask = state[:,2]
         time_step = torch.LongTensor([time_step]).to(self.device)
 
         self.actor_net.eval()
-        distr, pi_prob, a_prob, pi_prob_nomask = self.actor_net(state, time_step, position_mask=position_mask, wire_mask=wire_mask)
-        action = distr.sample()
-        action_log_prob = distr.log_prob(action.squeeze()) #a_prob.log().flatten()[action]
-
-        return action.item(), action_log_prob.item()
+        pos_logits, rot_logits = self.actor_net(state, time_step)
+        
+        # get distributions for position and rotation
+        pos_dists, rot_distr = self.actor_net.get_distr(
+            pos_logits, rot_logits,
+            position_masks=state[:,1::2],  # [1,4,grid,grid]
+            wire_masks=state[:,2::2]       # [1,4,grid,grid]
+        )
+        
+        # sample rotation action
+        rot_action = rot_distr.sample()
+        
+        # get greedy position distribution for the selected rotation
+        pos_distr = pos_dists[rot_action.item()]
+        pos_action = pos_distr.sample()
+        
+        # calculate log probability of the selected action
+        action_log_prob = pos_distr.log_prob(pos_action) + rot_distr.log_prob(rot_action)
+        
+        # return encoded action and log probability
+        encoded_action = pos_action.item() * 4 + rot_action.item()
+        return encoded_action, action_log_prob.item()
 
     @torch.no_grad()
-    def act_greedy(self, state: Tensor):
-        wire_mask = state[1].float().to(self.device).unsqueeze(0)
-        position_mask = state[2].int().to(self.device).unsqueeze(0)
-        mask = torch.where(position_mask > 0.5, torch.inf, wire_mask).reshape(self.grid * self.grid)
-        wire_min = mask.min()
-        action_cand = torch.where(mask == wire_min)[0]
-        action_idx = torch.randint(len(action_cand), (1,)).item()
-        return action_cand[action_idx].item()
+    def act_greedy(self, state: Tensor) -> int:
+        """Returns encoded action: pos_index * 4 + rot_index"""
+        wire_masks = state[2::2]  # [4,grid,grid]
+        pos_masks = state[1::2]   # [4,grid,grid]
+        
+        # calculate scores for all (rot, pos) pairs
+        scores = torch.where(
+            pos_masks < 0.5, 
+            wire_masks, 
+            torch.tensor(float('inf'), device=self.device)
+        ).view(4, -1)  # [4, grid*grid]
+        
+        # find the (rot, pos) pair with the minimum score
+        min_rot, min_pos = divmod(scores.argmin().item(), self.grid * self.grid)
+        return min_pos * 4 + min_rot
 
     def get_value(self, state):
         state = torch.from_numpy(state)
@@ -310,8 +341,19 @@ class Agent:
             adv = v_target - self.critic_net(s, t)
             adv = ((adv - adv.mean()) / (adv.std() + 1e-5))
 
-            distr, pi_prob, a_prob, pi_prob_nomask = self.actor_net(s, t, position_mask=s[:,2], wire_mask=s[:,1])
-            a_logp = distr.log_prob(a.squeeze()).unsqueeze(1)
+            pos_logits, rot_logits = self.actor_net(s, t)
+            pos_dists, rot_distr = self.actor_net.get_distr(
+                pos_logits, rot_logits,
+                position_masks=s[:,1::2],
+                wire_masks=s[:,2::2]
+            )
+            
+            # get the distributions for the selected rotation
+            rot_actions = (a % 4).long()
+            pos_actions = (a // 4).long()
+            pos_dists_selected = Categorical(logits=torch.cat([(pos_dists[rot_idx].logits)[i].unsqueeze(0) for i, rot_idx in enumerate(rot_actions)]))
+            a_logp = pos_dists_selected.log_prob(pos_actions) + rot_distr.log_prob(rot_actions)
+            a_logp = a_logp.unsqueeze(1)
 
 
         self.actor_net.train()
@@ -320,10 +362,22 @@ class Agent:
 
             for idx in BatchSampler(SubsetRandomSampler(range(len(s))), batch_size, False):
 
-                distr, pi_prob, a_prob,pi_prob_nomask = self.actor_net(s[idx], t[idx], position_mask=s[idx][:,2], wire_mask=s[idx][:,1])
-                distr_entropy = torch.mean(distr.entropy())
-                a_logp_new = distr.log_prob(a[idx].squeeze()).unsqueeze(1)
-
+                pos_logits, rot_logits = self.actor_net(s[idx], t[idx])
+                pos_dists, rot_distr = self.actor_net.get_distr(
+                    pos_logits, rot_logits,
+                    position_masks=s[idx][:,1::2],
+                    wire_masks=s[idx][:,2::2]
+                )
+                
+                # get the distributions for the selected rotation
+                rot_actions = (a[idx] % 4).long()
+                pos_actions = (a[idx] // 4).long()
+                pos_dists_selected = Categorical(logits=torch.cat([(pos_dists[rot_idx].logits)[i].unsqueeze(0) for i, rot_idx in enumerate(rot_actions)]))
+                a_logp_new = pos_dists_selected.log_prob(pos_actions) + rot_distr.log_prob(rot_actions)
+                a_logp_new = a_logp_new.unsqueeze(1)
+                
+                # calculate entropy
+                distr_entropy = torch.mean(torch.stack([d.entropy().mean() for d in pos_dists])) + rot_distr.entropy().mean()
                 ratios = torch.exp(torch.clamp(a_logp_new - a_logp[idx], max=7))
                 surr1 = ratios * adv[idx]
                 surr2 = torch.clamp(ratios, 1 - self.clip_epsilon, 1 + self.clip_epsilon) * adv[idx]

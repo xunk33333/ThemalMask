@@ -40,26 +40,53 @@ class ChipletEnvironment:
         self.net_bound_info = {}
 
         canvas = torch.zeros((self.grid, self.grid))
-        wire_mask = torch.zeros((self.grid, self.grid))
         next_x = max(1, math.ceil(self.macros[0]['x'] / self.ratio))
         next_y = max(1, math.ceil(self.macros[0]['y'] / self.ratio))
-        position_mask = self.calc_position_mask(canvas, next_x, next_y)
 
+
+        # Generate masks for 4 rotation angles
+        position_mask0 = self.calc_position_mask(canvas, next_x, next_y, 0)
+        position_mask1 = self.calc_position_mask(canvas, next_x, next_y, 1)
+        position_mask2 = self.calc_position_mask(canvas, next_x, next_y, 2)
+        position_mask3 = self.calc_position_mask(canvas, next_x, next_y, 3)
+        wire_mask0 = torch.zeros((self.grid, self.grid))
+        wire_mask1 = torch.zeros((self.grid, self.grid))
+        wire_mask2 = torch.zeros((self.grid, self.grid))     
+        wire_mask3 = torch.zeros((self.grid, self.grid))
+        
         self.state = torch.cat([
             canvas.unsqueeze(0),
-            wire_mask.unsqueeze(0),
-            position_mask.unsqueeze(0),
-        ], dim=0)
+            position_mask0.unsqueeze(0),
+            wire_mask0.unsqueeze(0),
+            position_mask1.unsqueeze(0),
+            wire_mask1.unsqueeze(0),
+            position_mask2.unsqueeze(0),    
+            wire_mask2.unsqueeze(0),
+            position_mask3.unsqueeze(0),
+            wire_mask3.unsqueeze(0)
+        ], dim=0)  # [9, grid, grid]
 
         return self.state
 
     def step(self, action):
-        canvas, wire_mask, position_mask = self.state[0], self.state[1], self.state[2]
+        canvas = self.state[0]
+        
+        # Decode action
+        pos_index = action // 4
+        rot_index = action % 4
+        pos_x = round(pos_index // self.grid)
+        pos_y = round(pos_index % self.grid)
 
-        pos_x = round(action // self.grid)
-        pos_y = round(action % self.grid)
-        size_x = self.size_x[self.t]
-        size_y = self.size_y[self.t]
+        position_mask = self.state[1 + rot_index * 2]
+        wire_mask = self.state[2 + rot_index * 2]
+        
+        # Adjust size based on rotation angle
+        if rot_index % 2 == 0:  # 0° or 180°
+            size_x = self.size_x[self.t]
+            size_y = self.size_y[self.t]
+        else:  # 90° or 270°
+            size_x = self.size_y[self.t] 
+            size_y = self.size_x[self.t]
             
         # place the macro
         canvas[pos_x: pos_x + size_x, pos_y: pos_y + size_y] = 1.0
@@ -81,10 +108,30 @@ class ChipletEnvironment:
 
         node_name = self.macro_name_list[self.t]
         for net_name in self.placedb.node_to_net_dict[node_name]:
-            pin_x = round((pos_x * self.ratio + self.placedb.node_info[node_name]['x'] / 2 +
-                           self.placedb.net_info[net_name]["nodes"][node_name]["x_offset"]) / self.ratio)
-            pin_y = round((pos_y * self.ratio + self.placedb.node_info[node_name]['y'] / 2 +
-                           self.placedb.net_info[net_name]["nodes"][node_name]["y_offset"]) / self.ratio)
+            # Adjust pin offset based on rotation angle
+            if rot_index == 0:  # 0°
+                x = self.placedb.node_info[node_name]['x']
+                y = self.placedb.node_info[node_name]['y']
+                offset_x = self.placedb.net_info[net_name]["nodes"][node_name]["x_offset"]
+                offset_y = self.placedb.net_info[net_name]["nodes"][node_name]["y_offset"]
+            elif rot_index == 1:  # 90°
+                y = self.placedb.node_info[node_name]['x']
+                x = self.placedb.node_info[node_name]['y']
+                offset_x = -self.placedb.net_info[net_name]["nodes"][node_name]["y_offset"]
+                offset_y = self.placedb.net_info[net_name]["nodes"][node_name]["x_offset"]
+            elif rot_index == 2:  # 180°
+                x = self.placedb.node_info[node_name]['x']
+                y = self.placedb.node_info[node_name]['y']
+                offset_x = -self.placedb.net_info[net_name]["nodes"][node_name]["x_offset"]
+                offset_y = -self.placedb.net_info[net_name]["nodes"][node_name]["y_offset"]
+            else:  # 270°
+                y = self.placedb.node_info[node_name]['x']
+                x = self.placedb.node_info[node_name]['y']
+                offset_x = self.placedb.net_info[net_name]["nodes"][node_name]["y_offset"]
+                offset_y = -self.placedb.net_info[net_name]["nodes"][node_name]["x_offset"]
+                
+            pin_x = round((pos_x * self.ratio + x / 2 + offset_x) / self.ratio)
+            pin_y = round((pos_y * self.ratio + y / 2 + offset_y) / self.ratio)
             if net_name in self.net_bound_info:
                 self.net_bound_info[net_name]['max_x'] = max(
                     pin_x, self.net_bound_info[net_name]['max_x'])
@@ -104,24 +151,45 @@ class ChipletEnvironment:
         self.t += 1
         done = self.is_done()
 
+        # Generate masks for 4 rotation angles
         if self.t < self.num_macros:
             next_x = math.ceil(max(
                 1, self.placedb.node_info[self.placedb.node_id_to_name[self.t]]['x']/self.ratio))
             next_y = math.ceil(max(
                 1, self.placedb.node_info[self.placedb.node_id_to_name[self.t]]['y']/self.ratio))
-            position_mask = self.calc_position_mask(canvas, next_x, next_y)
-            wire_mask = self.calc_wiremask()
+            position_mask0 = self.calc_position_mask(canvas, next_x, next_y, 0)
+            position_mask1 = self.calc_position_mask(canvas, next_x, next_y, 1)
+            position_mask2 = self.calc_position_mask(canvas, next_x, next_y, 2)
+            position_mask3 = self.calc_position_mask(canvas, next_x, next_y, 3)
+            wire_mask0 = self.calc_wiremask(0)
+            wire_mask1 = self.calc_wiremask(1)
+            wire_mask2 = self.calc_wiremask(2)      
+            wire_mask3 = self.calc_wiremask(3)
         else:
             next_x = 0
             next_y = 0
-            position_mask = self.calc_position_mask(canvas, next_x, next_y)
-            wire_mask = torch.zeros((self.grid, self.grid))
+            position_mask0 = self.calc_position_mask(canvas, next_x, next_y, 0)
+            position_mask1 = self.calc_position_mask(canvas, next_x, next_y, 1)
+            position_mask2 = self.calc_position_mask(canvas, next_x, next_y, 2)
+            position_mask3 = self.calc_position_mask(canvas, next_x, next_y, 3)
+            wire_mask0 = torch.zeros((self.grid, self.grid))
+            wire_mask1 = torch.zeros((self.grid, self.grid))
+            wire_mask2 = torch.zeros((self.grid, self.grid))     
+            wire_mask3 = torch.zeros((self.grid, self.grid))
 
+
+        
         next_state = torch.cat([
             canvas.unsqueeze(0),
-            wire_mask.unsqueeze(0),
-            position_mask.unsqueeze(0),
-        ], dim=0).float()
+            position_mask0.unsqueeze(0),
+            wire_mask0.unsqueeze(0),
+            position_mask1.unsqueeze(0),
+            wire_mask1.unsqueeze(0),
+            position_mask2.unsqueeze(0),    
+            wire_mask2.unsqueeze(0),
+            position_mask3.unsqueeze(0),
+            wire_mask3.unsqueeze(0)
+        ], dim=0).float()  # [9, grid, grid]
 
         self.state = next_state
         info = {
@@ -132,30 +200,58 @@ class ChipletEnvironment:
 
         return next_state, reward, done, info
 
-    def calc_position_mask(self, canvas, next_x, next_y):
+    def calc_position_mask(self, canvas, next_x, next_y, rot_index=0):
+        # Adjust size based on rotation angle
+        if rot_index % 2 == 0:  # 0° or 180°
+            size_x = next_x
+            size_y = next_y
+        else:  # 90° or 270°
+            size_x = next_y
+            size_y = next_x
+            
         mask = torch.zeros((self.grid, self.grid))
         for node_name in self.macro_pos:
-            startx = max(0, self.macro_pos[node_name][0] - next_x + 1)
-            starty = max(0, self.macro_pos[node_name][1] - next_y + 1)
+            startx = max(0, self.macro_pos[node_name][0] - size_x + 1)
+            starty = max(0, self.macro_pos[node_name][1] - size_y + 1)
             endx = min(self.macro_pos[node_name][0] +
                        self.macro_pos[node_name][2] - 1, self.grid - 1)
             endy = min(self.macro_pos[node_name][1] +
                        self.macro_pos[node_name][3] - 1, self.grid - 1)
             mask[startx: endx + 1, starty: endy + 1] = 1
-        mask[self.grid - next_x + 1:, :] = 1
-        mask[:, self.grid - next_y + 1:] = 1
+        mask[self.grid - size_x + 1:, :] = 1
+        mask[:, self.grid - size_y + 1:] = 1
         return mask
 
-    def calc_wiremask(self):
+    def calc_wiremask(self, rot_index=0):
         wire_mask = torch.zeros((self.grid, self.grid))
         node_name = self.placedb.node_id_to_name[self.t]
 
         for net_name in self.placedb.node_to_net_dict[node_name]:
             if net_name in self.net_bound_info:
-                delta_pin_x = round((self.placedb.node_info[node_name]['x']/2 +
-                                     self.placedb.net_info[net_name]["nodes"][node_name]["x_offset"])/self.ratio)
-                delta_pin_y = round((self.placedb.node_info[node_name]['y']/2 +
-                                     self.placedb.net_info[net_name]["nodes"][node_name]["y_offset"])/self.ratio)
+                # Adjust pin offset based on rotation angle
+                if rot_index == 0:  # 0°
+                    x = self.placedb.node_info[node_name]['x']
+                    y = self.placedb.node_info[node_name]['y']
+                    offset_x = self.placedb.net_info[net_name]["nodes"][node_name]["x_offset"]
+                    offset_y = self.placedb.net_info[net_name]["nodes"][node_name]["y_offset"]
+                elif rot_index == 1:  # 90°
+                    y = self.placedb.node_info[node_name]['x']
+                    x = self.placedb.node_info[node_name]['y']
+                    offset_x = -self.placedb.net_info[net_name]["nodes"][node_name]["y_offset"]
+                    offset_y = self.placedb.net_info[net_name]["nodes"][node_name]["x_offset"]
+                elif rot_index == 2:  # 180°
+                    x = self.placedb.node_info[node_name]['x']
+                    y = self.placedb.node_info[node_name]['y']
+                    offset_x = -self.placedb.net_info[net_name]["nodes"][node_name]["x_offset"]
+                    offset_y = -self.placedb.net_info[net_name]["nodes"][node_name]["y_offset"]
+                else:  # 270°
+                    y = self.placedb.node_info[node_name]['x']
+                    x = self.placedb.node_info[node_name]['y']
+                    offset_x = self.placedb.net_info[net_name]["nodes"][node_name]["y_offset"]
+                    offset_y = -self.placedb.net_info[net_name]["nodes"][node_name]["x_offset"]
+                
+                delta_pin_x = round((x/2 + offset_x)/self.ratio)
+                delta_pin_y = round((y/2 + offset_y)/self.ratio)
                 start_x = self.net_bound_info[net_name]['min_x'] - delta_pin_x
                 end_x = self.net_bound_info[net_name]['max_x'] - delta_pin_x
                 start_y = self.net_bound_info[net_name]['min_y'] - delta_pin_y

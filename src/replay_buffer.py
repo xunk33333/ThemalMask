@@ -2,12 +2,12 @@ import torch
 
 class ReplayBuffer:
     def __init__(self, capacity, grid):
-        self.s = torch.zeros([capacity, 3, grid, grid])
+        self.s = torch.zeros([capacity, 9, grid, grid])
         self.t = torch.zeros([capacity], dtype=torch.long)
         self.a = torch.zeros([capacity, 1], dtype=torch.long)
         self.a_logp = torch.zeros([capacity, 1])
         self.r = torch.zeros([capacity, 1])
-        self.s_ = torch.zeros([capacity, 3, grid, grid])
+        self.s_ = torch.zeros([capacity, 9, grid, grid])
         self.t_ = torch.zeros([capacity], dtype=torch.long)
         self.dw = torch.zeros([capacity, 1])
         self.done = torch.zeros([capacity, 1])
