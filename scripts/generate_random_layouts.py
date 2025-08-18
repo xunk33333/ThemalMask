@@ -116,6 +116,8 @@ def main(cases_root: Path = default_cases_root, layouts_per_case: int = 20) -> N
     random.seed()
     for case_dir in sorted(p for p in cases_root.iterdir() if p.is_dir()):
         case_name = case_dir.name
+        # if not case_name.__eq__("Case5"):
+        #     continue
         blocks_path = case_dir / f"{case_name}.blocks"
         intpsize_path = case_dir / f"{case_name}.intpsize"
         
@@ -138,7 +140,8 @@ def main(cases_root: Path = default_cases_root, layouts_per_case: int = 20) -> N
         max_module_dim = max(max(w, h) for w, h in modules.values())
         min_side_from_max_dim = max_module_dim * 4
         
-        side = max(base_side, min_side_from_area, min_side_from_max_dim)
+        # side = max(base_side, min_side_from_area, min_side_from_max_dim)
+        side = base_side
         
         for i in range(1, layouts_per_case + 1):
             placement = generate_layout(modules, side)
@@ -146,7 +149,7 @@ def main(cases_root: Path = default_cases_root, layouts_per_case: int = 20) -> N
                 print(f"Warning: Failed to generate layout for {case_name}_{i}")
                 continue
                 
-            pl_path = case_dir / f"{case_name}_{i}.pl"
+            pl_path = case_dir / f"{case_name}_{i}_new.pl"
             with pl_path.open("w") as f:
                 for name, (x, y, w, h) in placement.items():
                     f.write(f"{name}\t{x}\t{y}\t{w}\t{h}\n")
