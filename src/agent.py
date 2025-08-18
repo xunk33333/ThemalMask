@@ -351,7 +351,10 @@ class Agent:
             # get the distributions for the selected rotation
             rot_actions = (a % 4).long()
             pos_actions = (a // 4).long()
-            pos_dists_selected = Categorical(logits=torch.cat([(pos_dists[rot_idx].logits)[i].unsqueeze(0) for i, rot_idx in enumerate(rot_actions)]))
+            pos_dists_selected = Categorical(logits=torch.cat([
+                (pos_dists[rot_idx.item()].logits)[i].unsqueeze(0)
+                for i, rot_idx in enumerate(rot_actions)
+            ]))
             a_logp = pos_dists_selected.log_prob(pos_actions) + rot_distr.log_prob(rot_actions)
             a_logp = a_logp.unsqueeze(1)
 
@@ -372,7 +375,10 @@ class Agent:
                 # get the distributions for the selected rotation
                 rot_actions = (a[idx] % 4).long()
                 pos_actions = (a[idx] // 4).long()
-                pos_dists_selected = Categorical(logits=torch.cat([(pos_dists[rot_idx].logits)[i].unsqueeze(0) for i, rot_idx in enumerate(rot_actions)]))
+                pos_dists_selected = Categorical(logits=torch.cat([
+                    (pos_dists[rot_idx.item()].logits)[i].unsqueeze(0)
+                    for i, rot_idx in enumerate(rot_actions)
+                ]))
                 a_logp_new = pos_dists_selected.log_prob(pos_actions) + rot_distr.log_prob(rot_actions)
                 a_logp_new = a_logp_new.unsqueeze(1)
                 
