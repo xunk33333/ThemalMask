@@ -81,22 +81,22 @@ class Actor(nn.Module):
     #     distr, pi_distr, action_distr, pi_distr_nomask = self.get_distr(logits, position_mask=kwds['position_mask'], wire_mask=kwds['wire_mask'])
     #     return distr, pi_distr, action_distr, pi_distr_nomask
 
-    def forward(self, s, t):   # [B, 3, 256, 256]
-        
-        feature_1 = self.conv_1(s)  # [B, 8, 256, 256]
-        feature_1_pool = self.pool_1(feature_1) # [B, 8, 64, 64]
+    def forward(self, s, t):   # s: [B, 9, grid, grid]
 
-        feature_2 = self.conv_2(feature_1_pool) # [B, 16, 128, 128]
-        feature_2_pool = self.pool_2(feature_2) # [B, 16, 16, 16]
+        feature_1 = self.conv_1(s)  # [B, 8, 128, 128]
+        feature_1_pool = self.pool_1(feature_1)  # [B, 8, 64, 64]
 
-        feature_3 = self.conv_3(feature_2_pool) # [B, 32, 16, 16]
-        feature_3_pool = self.pool_3(feature_3) # [B, 32, 4, 4]
+        feature_2 = self.conv_2(feature_1_pool)  # [B, 16, 64, 64]
+        feature_2_pool = self.pool_2(feature_2)  # [B, 16, 16, 16]
 
-        feature_4 = self.conv_4(feature_3_pool) # [B, 32, 4, 4]
+        feature_3 = self.conv_3(feature_2_pool)  # [B, 32, 16, 16]
+        feature_3_pool = self.pool_3(feature_3)  # [B, 32, 4, 4]
 
-        time_embedding = self.time_embedding(t) # [B, 32]
-        feature = torch.cat([torch.reshape(feature_4, [-1, 4 * 4 * 32]), time_embedding], dim=-1) # [B, 544]
-        feature = self.fc(feature)  
+        feature_4 = self.conv_4(feature_3_pool)  # [B, 32, 4, 4]
+
+        time_embedding = self.time_embedding(t)  # [B, 32]
+        feature = torch.cat([torch.reshape(feature_4, [-1, 4 * 4 * 32]), time_embedding], dim=-1)  # [B, 544]
+        feature = self.fc(feature)
         rotate_logits = self.rotate_dist(feature)  # [B, 4]
 
         feature = torch.reshape(feature, [-1, 32, 4, 4])
@@ -105,12 +105,12 @@ class Actor(nn.Module):
         feature_5 = self.conv_5(torch.cat((feature_3, feature_5), dim=1))   # [B, 16, 16, 16]
 
         feature_6 = self.up_6(feature_5)    # [B, 16, 64, 64]
-        feature_6 = self.conv_6(torch.cat((feature_2, feature_6), dim=1))   # [B, 16, 64, 64]
+        feature_6 = self.conv_6(torch.cat((feature_2, feature_6), dim=1))   # [B, 8, 64, 64]
 
         feature_7 = self.up_7(feature_6)   # [B, 8, 128, 128]
         feature_7 = self.conv_7(torch.cat((feature_1, feature_7), dim=1))   # [B, 8, 128, 128]
 
-        feature_8 = self.conv_8(feature_7)   # [B, 1, 128, 128]
+        feature_8 = self.conv_8(feature_7)   # [B, 1, grid, grid]
         
         return (
             torch.reshape(feature_8, [-1, self.grid * self.grid]),  # position logits
@@ -197,25 +197,25 @@ class Critic(nn.Module):
     def __call__(self, *args: Any, **kwds: Any) -> Tensor:
         return self.forward(*args, **kwds)
     
-    def forward(self, s: Tensor, t: Tensor):   # [B, 3, 128, 128]
+    def forward(self, s: Tensor, t: Tensor):   # s: [B, 9, grid, grid]
 
-        feature_1 = self.conv_1(s)  # [B, 8, 256, 256]
-        feature_1_pool = self.pool_1(feature_1) # [B, 8, 64, 64]
+        feature_1 = self.conv_1(s)  # [B, 8, 128, 128]
+        feature_1_pool = self.pool_1(feature_1)  # [B, 8, 64, 64]
 
-        feature_2 = self.conv_2(feature_1_pool) # [B, 16, 128, 128]
-        feature_2_pool = self.pool_2(feature_2) # [B, 16, 16, 16]
+        feature_2 = self.conv_2(feature_1_pool)  # [B, 16, 64, 64]
+        feature_2_pool = self.pool_2(feature_2)  # [B, 16, 16, 16]
 
-        feature_3 = self.conv_3(feature_2_pool) # [B, 32, 16, 16]
-        feature_3_pool = self.pool_3(feature_3) # [B, 32, 4, 4]
+        feature_3 = self.conv_3(feature_2_pool)  # [B, 32, 16, 16]
+        feature_3_pool = self.pool_3(feature_3)  # [B, 32, 4, 4]
 
-        feature_4 = self.conv_4(feature_3_pool) # [B, 32, 4, 4]
+        feature_4 = self.conv_4(feature_3_pool)  # [B, 32, 4, 4]
 
-        time_embedding = self.time_embedding(t) # [B, 32]
-        feature = torch.cat([torch.reshape(feature_4, [-1, 4 * 4 * 32]), time_embedding], dim=-1) # [B, 544]
+        time_embedding = self.time_embedding(t)  # [B, 32]
+        feature = torch.cat([torch.reshape(feature_4, [-1, 4 * 4 * 32]), time_embedding], dim=-1)  # [B, 544]
 
-        feature = self.fc1(feature)
+        feature = self.fc1(feature)  # [B, 512]
 
-        value = self.fc2(feature) + self.time_value(t) # [B, 1]
+        value = self.fc2(feature) + self.time_value(t)  # [B, 1]
 
         return value
 
