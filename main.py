@@ -266,7 +266,7 @@ def main(config: DictConfig):
     os.environ['NUMEXPR_NUM_THREADS'] = str(cpu_num)
     torch.set_num_threads(cpu_num)
     
-    # set device
+    # set device 
     if(torch.cuda.is_available()): 
         device = torch.device(f'cuda:{config.cuda}')
         torch.cuda.empty_cache()
@@ -274,7 +274,7 @@ def main(config: DictConfig):
     else:
         device = torch.device('cpu')
         logging.info('Using CPU.')
-    
+ 
     # set up tensorboard writer
     tb_writer = SummaryWriter(config.tb_dir)
 

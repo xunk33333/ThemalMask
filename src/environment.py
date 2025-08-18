@@ -12,6 +12,7 @@ class ChipletEnvironment:
         num_macros_to_place,
         grid,
     ):
+        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         # Initialize from atplace case directory
         placedb = PlaceDB.init_with_atplace_case(case)
         self.placedb = placedb
@@ -39,7 +40,7 @@ class ChipletEnvironment:
         self.macro_pos = {}
         self.net_bound_info = {}
 
-        canvas = torch.zeros((self.grid, self.grid))
+        canvas = torch.zeros((self.grid, self.grid),device=self.device)
         next_x = max(1, math.ceil(self.macros[0]['x'] / self.ratio))
         next_y = max(1, math.ceil(self.macros[0]['y'] / self.ratio))
 
@@ -49,10 +50,10 @@ class ChipletEnvironment:
         position_mask1 = self.calc_position_mask(canvas, next_x, next_y, 1)
         position_mask2 = self.calc_position_mask(canvas, next_x, next_y, 2)
         position_mask3 = self.calc_position_mask(canvas, next_x, next_y, 3)
-        wire_mask0 = torch.zeros((self.grid, self.grid))
-        wire_mask1 = torch.zeros((self.grid, self.grid))
-        wire_mask2 = torch.zeros((self.grid, self.grid))     
-        wire_mask3 = torch.zeros((self.grid, self.grid))
+        wire_mask0 = torch.zeros((self.grid, self.grid),device=self.device)
+        wire_mask1 = torch.zeros((self.grid, self.grid),device=self.device)
+        wire_mask2 = torch.zeros((self.grid, self.grid),device=self.device)     
+        wire_mask3 = torch.zeros((self.grid, self.grid),device=self.device)
         
         self.state = torch.cat([
             canvas.unsqueeze(0),
@@ -105,6 +106,7 @@ class ChipletEnvironment:
         if position_mask[pos_x][pos_y] == 1:
             reward = -10
             logging.info("INVALID ACTION.")
+            hpwl_increment = 1e10
 
         node_name = self.macro_name_list[self.t]
         for net_name in self.placedb.node_to_net_dict[node_name]:
@@ -172,10 +174,10 @@ class ChipletEnvironment:
             position_mask1 = self.calc_position_mask(canvas, next_x, next_y, 1)
             position_mask2 = self.calc_position_mask(canvas, next_x, next_y, 2)
             position_mask3 = self.calc_position_mask(canvas, next_x, next_y, 3)
-            wire_mask0 = torch.zeros((self.grid, self.grid))
-            wire_mask1 = torch.zeros((self.grid, self.grid))
-            wire_mask2 = torch.zeros((self.grid, self.grid))     
-            wire_mask3 = torch.zeros((self.grid, self.grid))
+            wire_mask0 = torch.zeros((self.grid, self.grid),device=self.device)
+            wire_mask1 = torch.zeros((self.grid, self.grid),device=self.device)
+            wire_mask2 = torch.zeros((self.grid, self.grid),device=self.device)     
+            wire_mask3 = torch.zeros((self.grid, self.grid),device=self.device)
 
 
         
@@ -209,7 +211,7 @@ class ChipletEnvironment:
             size_x = next_y
             size_y = next_x
             
-        mask = torch.zeros((self.grid, self.grid))
+        mask = torch.zeros((self.grid, self.grid),device=self.device)
         for node_name in self.macro_pos:
             startx = max(0, self.macro_pos[node_name][0] - size_x + 1)
             starty = max(0, self.macro_pos[node_name][1] - size_y + 1)
@@ -223,7 +225,7 @@ class ChipletEnvironment:
         return mask
 
     def calc_wiremask(self, rot_index=0):
-        wire_mask = torch.zeros((self.grid, self.grid))
+        wire_mask = torch.zeros((self.grid, self.grid),device=self.device)
         node_name = self.placedb.node_id_to_name[self.t]
 
         for net_name in self.placedb.node_to_net_dict[node_name]:
@@ -257,12 +259,12 @@ class ChipletEnvironment:
                 start_y = self.net_bound_info[net_name]['min_y'] - delta_pin_y
                 end_y = self.net_bound_info[net_name]['max_y'] - delta_pin_y
 
-                wire_mask_x = torch.arange(self.grid, dtype=torch.float).unsqueeze(1).repeat(1, self.grid)
+                wire_mask_x = torch.arange(self.grid, dtype=torch.float, device=self.device).unsqueeze(1).repeat(1, self.grid)
                 wire_mask_x[:max(start_x, 0)] = start_x - wire_mask_x[:max(start_x, 0)]
                 wire_mask_x[max(start_x, 0): max(end_x + 1, 0)] = 0.0
                 wire_mask_x[max(end_x + 1, 0):] = wire_mask_x[max(end_x + 1, 0):] - end_x
 
-                wire_mask_y = torch.arange(self.grid, dtype=torch.float).unsqueeze(0).repeat(self.grid, 1)
+                wire_mask_y = torch.arange(self.grid, dtype=torch.float, device=self.device).unsqueeze(0).repeat(self.grid, 1)
                 wire_mask_y[:, :max(start_y, 0)] = start_y - wire_mask_y[:, :max(start_y, 0)]
                 wire_mask_y[:, max(start_y, 0): max(end_y + 1, 0)] = 0.0
                 wire_mask_y[:, max(end_y + 1, 0):] = wire_mask_y[:, max(end_y + 1, 0):] - end_y

@@ -147,7 +147,7 @@ class Actor(nn.Module):
         # process rotation distribution
         rot_distr = Categorical(logits=rot_logits)
         
-        return greedy_pos_dists, rot_distr
+        return pos_dists, rot_distr
 
 
 class Critic(nn.Module):
