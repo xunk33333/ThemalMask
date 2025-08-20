@@ -14,16 +14,12 @@ class Thermal_solver():
         '''
         All the dimensions in the Thermal_solver are mm
         '''
-        self.num_chiplets = system.num_chiplets
-        self.num_nodes = system.num_nodes
         self.granularity = system.granularity/1e3
         self.decimal = 6 #len(str(self.granularity).split('.')[-1])
         self.intp_width = np.round((system.intp_width)/1e3, self.decimal+1)
         self.intp_height = np.round((system.intp_height)/1e3, self.decimal+1)
 
     def set_pos(self, power, pos, width, height):
-        num_chiplets = self.num_chiplets
-        num_nodes = self.num_nodes
         self.power = power
         self.x = np.round(pos[0]/1e3, self.decimal+1)
         self.y = np.round(pos[1]/1e3, self.decimal+1) #//self.granularity*self.granularity
@@ -144,7 +140,7 @@ class Thermal_solver():
             LCF.write("\n# Layer 5: TIM\n5\nY\nN\n4.00E+06\n0.25\n2.00E-05\n"+self.path+filename+"L5_TIM.flp\n")
 
         #if not os.path.isfile(self.path + 'new_hotspot.config'):
-        with open(self.path + 'hotspot.config','r') as Config_in:
+        with open('./thermal/' + 'hotspot.config','r') as Config_in:
             with open(self.path + 'new_hotspot.config','w') as Config_out:
                 size_spreader = (self.intp_width + self.intp_height) / 1000
                 size_heatsink = 2 * size_spreader
@@ -187,10 +183,10 @@ class Thermal_solver():
             Ptrace.write('\n')
 
     def run_hotspot(self, filename, default=1):
-        self.clean_hotspot(filename)
+        # self.clean_hotspot(filename)
         self.gen_flp(filename)
         self.gen_ptrace(filename)
-        cmd = [self.path+"hotspot", "-c",self.path+"new_hotspot.config", 
+        cmd = ["./thermal/"+"hotspot", "-c",self.path+"new_hotspot.config", 
                "-f",self.path+filename+"L4_ChipLayer.flp", 
                "-p",self.path+filename+".ptrace", 
                "-steady_file",self.path+filename+".steady", 
@@ -199,8 +195,9 @@ class Thermal_solver():
                "-grid_layer_file",self.path+filename+"layers.lcf"]
         t1 = time.time()
         if default:
-            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr = subprocess.PIPE)
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr = subprocess.PIPE)
             stdout, stderr = proc.communicate()
+            outlist = stdout.split() 
         else:
             os.system(" ".join(cmd))
             print(time.time()-t1)
