@@ -1,5 +1,5 @@
 
-import os, re, glob, argparse
+import os, re, argparse
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -91,6 +91,21 @@ def rasterize_layer(blocks, block_power, M, chip_w, chip_h):
         power_map[y0:y1, x0:x1] += pdens
     return power_map
 
+def pad_reflect(arr, p):
+    if p <= 0:
+        return arr
+    return np.pad(arr, ((p,p),(p,p)), mode='reflect')
+
+def pad_layers_reflect(layers, p):
+    if p <= 0:
+        return layers
+    return [pad_reflect(L, p) for L in layers]
+
+def crop_center(arr, M, p):
+    if p <= 0:
+        return arr
+    return arr[p:p+M, p:p+M]
+
 def find_flp_paths(root, base):
     """Return 6 flp paths for layers 0..5; tolerate minor name variants."""
     candidates = [
@@ -171,7 +186,7 @@ def train_target_layer_kernels_rr(P_layers_list, T_i_list, ridge=1e-3, beta=0.0)
             AhA = Ah @ A + ridge * eye
             Ahy = Ah @ y
             try:
-                g = np.linalg.solve(AhA, Ahy    )
+                g = np.linalg.solve(AhA, Ahy)
             except np.linalg.LinAlgError:
                 g = np.linalg.pinv(AhA) @ Ahy
 
@@ -182,7 +197,8 @@ def train_target_layer_kernels_rr(P_layers_list, T_i_list, ridge=1e-3, beta=0.0)
     return G_il
 
 def predict_target_layer(G_il, P_layers, beta_i=0.0):
-    """One-shot prediction for Layer-4 with optional leakage beta_i."""
+    """One-shot prediction for Layer-4 with optional leakage beta_i.
+       P_layers must have the same spatial shape as G_il[k]."""
     Ghat = [np.fft.rfft2(G) for G in G_il]
     Ph = [np.fft.rfft2(P) for P in P_layers]
     dThat = np.zeros_like(Ghat[0])
@@ -196,7 +212,7 @@ def predict_target_layer(G_il, P_layers, beta_i=0.0):
     dT = np.fft.irfft2(dThat, s=G_il[0].shape)
     return dT
 
-# --------------------------- Plotting helpers ---------------------------
+# --------------------------- Plotting & Metrics ---------------------------
 
 def tri_panel(gt, pred, out_path, title_left="GT", title_right="Pred", cbar_label="°C"):
     vmin = min(gt.min(), pred.min())
@@ -212,28 +228,24 @@ def tri_panel(gt, pred, out_path, title_left="GT", title_right="Pred", cbar_labe
     plt.close(fig)
 
 def plot_gt_pred(gt, pred, out_path, title_left="GT", title_right="Pred", cbar_label="°C"):
-    """Convenience wrapper to draw GT-vs-Pred side-by-side with unified color scale."""
     tri_panel(gt, pred, out_path, title_left=title_left, title_right=title_right, cbar_label=cbar_label)
-
-# --------------------------- Metrics helpers ---------------------------
 
 def compute_metrics(T_pred_abs, T_gt_abs, eps=1e-6):
     """Return dict with MAE, RMSE, MAPE, CORR for absolute temperature maps."""
     err = T_pred_abs - T_gt_abs
-    pte = np.abs(np.max(T_pred_abs) - np.max(T_gt_abs))
     mae = float(np.mean(np.abs(err)))
     rmse = float(np.sqrt(np.mean(err**2)))
     denom = np.maximum(eps, np.abs(T_gt_abs))
     mape = float(np.mean(np.abs(err) / denom))
-    # Pearson correlation between flattened maps
     a = T_pred_abs.ravel().astype(np.float64)
     b = T_gt_abs.ravel().astype(np.float64)
     if a.std() < eps or b.std() < eps:
-        corr = float("nan")
+        corr = float('nan')
     else:
         corr = float(np.corrcoef(a, b)[0,1])
-    return {"PTE":pte, "MAE": mae, "RMSE": rmse, "MAPE": mape, "CORR": corr}
+    return {"MAE": mae, "RMSE": rmse, "MAPE": mape, "CORR": corr}
 
+# --------------------------- Beta tuning ---------------------------
 
 def beta_grid_default():
     # Include 0 and a logspace from 1e-9 to 1e-5 (21 points)
@@ -241,14 +253,17 @@ def beta_grid_default():
     grid += list(np.logspace(-9, -5, 21))
     return grid
 
-def evaluate_mae_for_ids(G, ids, root, block_names, power_row, T_amb, M, beta):
+def evaluate_mae_for_ids(G, ids, root, block_names, power_row, T_amb, M, beta, pad_pixels=0, pad_mode='reflect'):
     maes = []
     for sid in ids:
         base = f"gen_dataset_{sid}"
         grid = os.path.join(root, f"{base}.grid.steady")
         P_layers = build_P_layers(root, base, block_names, power_row, M)
-        dT_pred = predict_target_layer(G, P_layers, beta_i=beta)
-        T_pred_abs = T_amb + dT_pred
+        if pad_mode == 'reflect' and pad_pixels>0:
+            P_layers = pad_layers_reflect(P_layers, pad_pixels)
+        dT_pred_pad = predict_target_layer(G, P_layers, beta_i=beta)
+        T_pred_abs_pad = T_amb + dT_pred_pad
+        T_pred_abs = crop_center(T_pred_abs_pad, M, pad_pixels)
         T_gt_abs   = parse_grid_steady_to_array(grid)
         mae = float(np.mean(np.abs(T_pred_abs - T_gt_abs)))
         maes.append(mae)
@@ -280,6 +295,8 @@ def cmd_tune(args):
     train_ids = parse_idspan(args.train)
     val_ids   = parse_idspan(args.val)
     print(f"[tune] train={train_ids}  val={val_ids}")
+    pad_pixels = getattr(args, 'pad_pixels', 0)
+    pad_mode = getattr(args, 'pad_mode', 'reflect')
 
     # fixed power from first train id (or override)
     sid_p = train_ids[0]
@@ -296,11 +313,15 @@ def cmd_tune(args):
         T_abs = parse_grid_steady_to_array(grid)
         if T_abs.shape != (M, M):
             raise ValueError(f"[tune] label {grid} shape {T_abs.shape} != ({M},{M})")
-        P_tr.append(P_layers); T_tr.append(T_abs - T_amb)
+        if pad_mode == 'reflect' and pad_pixels>0:
+            P_layers = pad_layers_reflect(P_layers, pad_pixels)
+            T_dt = pad_reflect(T_abs - T_amb, pad_pixels)
+        else:
+            T_dt = T_abs - T_amb
+        P_tr.append(P_layers); T_tr.append(T_dt)
 
     # build beta grid (default or user-provided logspace)
     if args.grid and args.grid.startswith("log:"):
-        # format: log:min:max:count
         try:
             _, smin, smax, scount = args.grid.split(":")
             bmin = float(smin); bmax = float(smax); n = int(scount)
@@ -317,7 +338,7 @@ def cmd_tune(args):
     best_mae = float("inf")
     for b in grid:
         G_b = train_target_layer_kernels_rr(P_tr, T_tr, ridge=ridge, beta=b)
-        mean_mae, maes = evaluate_mae_for_ids(G_b, val_ids, root, block_names, power_row, T_amb, M, beta=b)
+        mean_mae, maes = evaluate_mae_for_ids(G_b, val_ids, root, block_names, power_row, T_amb, M, beta=b, pad_pixels=pad_pixels, pad_mode=pad_mode)
         rows.append((b, mean_mae))
         print(f"[tune] beta={b:.3e}  val_mean_MAE={mean_mae:.4f} °C")
         if mean_mae < best_mae:
@@ -347,6 +368,8 @@ def cmd_train(args):
     M = args.M
     ridge = args.ridge
     beta = getattr(args, 'beta', 0.0)
+    pad_pixels = getattr(args, 'pad_pixels', 0)
+    pad_mode = getattr(args, 'pad_mode', 'reflect')
 
     ids = list_sample_ids(root)
     if not ids:
@@ -370,10 +393,15 @@ def cmd_train(args):
         T_abs = parse_grid_steady_to_array(grid_path)
         if T_abs.shape != (M, M):
             raise ValueError(f"[train] label {grid_path} shape {T_abs.shape} != ({M},{M})")
+        if pad_mode == 'reflect' and pad_pixels>0:
+            P_layers = pad_layers_reflect(P_layers, pad_pixels)
+            T_dt = pad_reflect(T_abs - T_amb, pad_pixels)
+        else:
+            T_dt = T_abs - T_amb
         P_layers_list.append(P_layers)
-        T_i_list.append(T_abs - T_amb)
+        T_i_list.append(T_dt)
 
-    print(f"[train] training on {len(P_layers_list)} samples with ridge={ridge}, beta={beta} ...")
+    print(f"[train] training on {len(P_layers_list)} samples with ridge={ridge}, beta={beta}, pad={pad_pixels} ...")
     G_i_from_l = train_target_layer_kernels_rr(P_layers_list, T_i_list, ridge=ridge, beta=beta)
     np.savez(args.out, **{f"G_4_from_{l}": G_i_from_l[l] for l in range(6)})
     print(f"[train] saved kernels to: {args.out}")
@@ -390,6 +418,8 @@ def cmd_predict(args):
     sid = args.sid
     beta = args.beta
     G = load_kernels(args.kern)
+    pad_pixels = getattr(args, 'pad_pixels', 0)
+    pad_mode = getattr(args, 'pad_mode', 'reflect')
 
     # Use sid's ptrace as fixed power
     ptrace_path = os.path.join(root, f"gen_dataset_{sid}.ptrace")
@@ -398,15 +428,19 @@ def cmd_predict(args):
 
     base = f"gen_dataset_{sid}"
     P_layers = build_P_layers(root, base, block_names, power_row, M)
+    if pad_mode == 'reflect' and pad_pixels>0:
+        P_layers = pad_layers_reflect(P_layers, pad_pixels)
 
-    dT_pred = predict_target_layer(G, P_layers, beta_i=beta)
-    T_pred_abs = T_amb + dT_pred
+    dT_pred_pad = predict_target_layer(G, P_layers, beta_i=beta)
+    T_pred_abs_pad = T_amb + dT_pred_pad
+    dT_pred = crop_center(dT_pred_pad, M, pad_pixels)
+    T_pred_abs = crop_center(T_pred_abs_pad, M, pad_pixels)
 
     outdir = args.outdir
     os.makedirs(outdir, exist_ok=True)
     np.save(os.path.join(outdir, f"pred_dT_layer4_sid{sid}.npy"), dT_pred)
     np.save(os.path.join(outdir, f"pred_T_layer4_abs_sid{sid}.npy"), T_pred_abs)
-    print(f"[predict] saved predictions to {outdir} (beta={beta})")
+    print(f"[predict] saved predictions to {outdir} (beta={beta}, pad={pad_pixels})")
 
 def cmd_eval(args):
     root = args.data
@@ -415,6 +449,8 @@ def cmd_eval(args):
     figdir = args.figdir
     beta = args.beta  # used for both training and inference
     os.makedirs(figdir, exist_ok=True)
+    pad_pixels = getattr(args, 'pad_pixels', 0)
+    pad_mode = getattr(args, 'pad_mode', 'reflect')
 
     # parse train/test ids
     def parse_idspan(span):
@@ -431,7 +467,7 @@ def cmd_eval(args):
 
     train_ids = parse_idspan(args.train)
     test_ids  = parse_idspan(args.test)
-    print(f"[eval] train={train_ids}  test={test_ids}  beta={beta}")
+    print(f"[eval] train={train_ids}  test={test_ids}  beta={beta}  pad={pad_pixels}")
 
     # fixed power from first train id (or override)
     sid_p = train_ids[0]
@@ -448,13 +484,17 @@ def cmd_eval(args):
         T_abs = parse_grid_steady_to_array(grid)
         if T_abs.shape != (M, M):
             raise ValueError(f"[eval] label {grid} shape {T_abs.shape} != ({M},{M})")
-        P_tr.append(P_layers); T_tr.append(T_abs - T_amb)
+        if pad_mode == 'reflect' and pad_pixels>0:
+            P_layers = pad_layers_reflect(P_layers, pad_pixels)
+            T_dt = pad_reflect(T_abs - T_amb, pad_pixels)
+        else:
+            T_dt = T_abs - T_amb
+        P_tr.append(P_layers); T_tr.append(T_dt)
 
     # train with beta
     G = train_target_layer_kernels_rr(P_tr, T_tr, ridge=args.ridge, beta=beta)
     np.savez(os.path.join(figdir, "trained_eval_G.npz"), **{f"G_4_from_{l}": G[l] for l in range(6)})
 
-    
     # test and visualize
     maes = []
     metrics_rows = []  # list of (sid, MAE, RMSE, MAPE, CORR)
@@ -462,8 +502,12 @@ def cmd_eval(args):
         base = f"gen_dataset_{sid}"
         grid = os.path.join(root, f"{base}.grid.steady")
         P_layers = build_P_layers(root, base, block_names, power_row, M)
-        dT_pred = predict_target_layer(G, P_layers, beta_i=beta)
-        T_pred_abs = T_amb + dT_pred
+        if pad_mode == 'reflect' and pad_pixels>0:
+            P_layers = pad_layers_reflect(P_layers, pad_pixels)
+        dT_pred_pad = predict_target_layer(G, P_layers, beta_i=beta)
+        T_pred_abs_pad = T_amb + dT_pred_pad
+        T_pred_abs = crop_center(T_pred_abs_pad, M, pad_pixels)
+        dT_pred = crop_center(dT_pred_pad, M, pad_pixels)
         T_gt_abs   = parse_grid_steady_to_array(grid)
         err = T_pred_abs - T_gt_abs
         m = compute_metrics(T_pred_abs, T_gt_abs)
@@ -500,7 +544,6 @@ def cmd_eval(args):
     print(f"[eval] Metrics saved to {csv_path}")
     print(f"[eval] Mean MAE={mean_mae:.3f} °C, RMSE={mean_rmse:.3f} °C, MAPE={mean_mape:.4f}, CORR={mean_corr:.4f}")
 
-
 def cmd_plot(args):
     """Make a single GT-vs-Pred comparison image for a given sample id and kernels (with beta)."""
     root = args.data
@@ -511,6 +554,8 @@ def cmd_plot(args):
     out = args.out
 
     G = load_kernels(args.kern)
+    pad_pixels = getattr(args, 'pad_pixels', 0)
+    pad_mode = getattr(args, 'pad_mode', 'reflect')
 
     # Build P and load GT
     ptrace_path = os.path.join(root, f"gen_dataset_{sid}.ptrace")
@@ -522,12 +567,15 @@ def cmd_plot(args):
     T_gt_abs = parse_grid_steady_to_array(grid)
 
     P_layers = build_P_layers(root, base, block_names, power_row, M)
-    dT_pred = predict_target_layer(G, P_layers, beta_i=beta)
-    T_pred_abs = T_amb + dT_pred
+    if pad_mode == 'reflect' and pad_pixels>0:
+        P_layers = pad_layers_reflect(P_layers, pad_pixels)
+    dT_pred_pad = predict_target_layer(G, P_layers, beta_i=beta)
+    T_pred_abs_pad = T_amb + dT_pred_pad
+    T_pred_abs = crop_center(T_pred_abs_pad, M, pad_pixels)
 
     os.makedirs(os.path.dirname(out), exist_ok=True)
     plot_gt_pred(T_gt_abs, T_pred_abs, out, title_left=f"GT (sid={sid})", title_right=f"Pred (sid={sid})")
-    print(f"[plot] saved GT-vs-Pred figure to: {out} (beta={beta})")
+    print(f"[plot] saved GT-vs-Pred figure to: {out} (beta={beta}, pad={pad_pixels})")
 
 def cmd_auto(args):
     """
@@ -547,6 +595,8 @@ def cmd_auto(args):
     ridge = args.ridge
     figdir = args.figdir
     os.makedirs(figdir, exist_ok=True)
+    pad_pixels = getattr(args, 'pad_pixels', 0)
+    pad_mode = getattr(args, 'pad_mode', 'reflect')
 
     # helpers
     def parse_idspan(span):
@@ -579,7 +629,12 @@ def cmd_auto(args):
         T_abs = parse_grid_steady_to_array(grid)
         if T_abs.shape != (M, M):
             raise ValueError(f"[auto] label {grid} shape {T_abs.shape} != ({M},{M})")
-        P_tr.append(P_layers); T_tr.append(T_abs - T_amb)
+        if pad_mode == 'reflect' and pad_pixels>0:
+            P_layers = pad_layers_reflect(P_layers, pad_pixels)
+            T_dt = pad_reflect(T_abs - T_amb, pad_pixels)
+        else:
+            T_dt = T_abs - T_amb
+        P_tr.append(P_layers); T_tr.append(T_dt)
 
     # ---- Tune beta on val_ids (retrain per beta)
     if args.grid and args.grid.startswith("log:"):
@@ -601,7 +656,7 @@ def cmd_auto(args):
         f.write("# beta\tval_mean_MAE_C\n")
         for b in beta_grid:
             G_b = train_target_layer_kernels_rr(P_tr, T_tr, ridge=ridge, beta=b)
-            mean_mae, _ = evaluate_mae_for_ids(G_b, val_ids, root, block_names, power_row, T_amb, M, beta=b)
+            mean_mae, _ = evaluate_mae_for_ids(G_b, val_ids, root, block_names, power_row, T_amb, M, beta=b, pad_pixels=pad_pixels, pad_mode=pad_mode)
             f.write(f"{b:.9e}\t{mean_mae:.6f}\n")
             print(f"[auto] beta={b:.3e}  val_mean_MAE={mean_mae:.4f} °C")
             if mean_mae < best_mae:
@@ -615,19 +670,21 @@ def cmd_auto(args):
     np.savez(kern_path, **{f"G_4_from_{l}": best_kernels[l] for l in range(6)})
     print(f"[auto] saved best kernels -> {kern_path}")
 
-    
     # ---- Evaluate on test_ids with best_beta
     metrics_rows = []
     for sid in test_ids:
         base = f"gen_dataset_{sid}"
         grid = os.path.join(root, f"{base}.grid.steady")
         P_layers = build_P_layers(root, base, block_names, power_row, M)
-        dT_pred = predict_target_layer(best_kernels, P_layers, beta_i=best_beta)
-        T_pred_abs = T_amb + dT_pred
+        if pad_mode == 'reflect' and pad_pixels>0:
+            P_layers = pad_layers_reflect(P_layers, pad_pixels)
+        dT_pred_pad = predict_target_layer(best_kernels, P_layers, beta_i=best_beta)
+        T_pred_abs_pad = T_amb + dT_pred_pad
+        T_pred_abs = crop_center(T_pred_abs_pad, M, pad_pixels)
         T_gt_abs   = parse_grid_steady_to_array(grid)
         err = T_pred_abs - T_gt_abs
         m = compute_metrics(T_pred_abs, T_gt_abs)
-        metrics_rows.append((sid, m["MAE"], m["RMSE"], m["MAPE"], m["CORR"],  m["PTE"]))
+        metrics_rows.append((sid, m["MAE"], m["RMSE"], m["MAPE"], m["CORR"]))
 
         out_comb = os.path.join(figdir, f"sid{sid}_gt_pred.png")
         plot_gt_pred(T_gt_abs, T_pred_abs, out_comb, title_left=f"GT (sid={sid})", title_right=f"Pred (sid={sid})")
@@ -643,19 +700,15 @@ def cmd_auto(args):
     csv_path = os.path.join(figdir, "metrics_auto_test.csv")
     with open(csv_path, "w", newline="") as fcsv:
         w = csv.writer(fcsv)
-        w.writerow(["sid", "MAE_C", "RMSE_C", "MAPE", "CORR", "PTE"])
+        w.writerow(["sid", "MAE_C", "RMSE_C", "MAPE", "CORR"])
         for row in metrics_rows:
             w.writerow(row)
-        # Append mean row
         if metrics_rows:
             mean_mae = float(np.mean([r[1] for r in metrics_rows]))
             mean_rmse = float(np.mean([r[2] for r in metrics_rows]))
             mean_mape = float(np.mean([r[3] for r in metrics_rows]))
             mean_corr = float(np.nanmean([r[4] for r in metrics_rows]))
-            mean_pte = float(np.mean([r[5] for r in metrics_rows]))
-            w.writerow(["mean", mean_mae, mean_rmse, mean_mape, mean_corr, mean_pte])
-
-    mean_test_mae = mean_mae  # for backward-compat in summary
+            w.writerow(["mean", mean_mae, mean_rmse, mean_mape, mean_corr])
 
     # ---- Summary
     summary_path = os.path.join(figdir, "auto_summary.txt")
@@ -665,23 +718,18 @@ def cmd_auto(args):
         f.write(f"test_ids={test_ids}\n")
         f.write(f"ridge={ridge}\n")
         f.write(f"best_beta={best_beta:.9e}\n")
-        f.write("test_metrics:\n")
-        for sid, mae, rmse, mape, corr, pte in metrics_rows:
-            f.write(f"  sid{sid}: MAE={mae:.6f} °C, RMSE={rmse:.6f} °C, MAPE={mape:.6f}, CORR=  {corr:.6f}\n")
-        f.write(f"test_mean: MAE={mean_mae:.6f} °C, RMSE={mean_rmse:.6f} °C, MAPE=  {mean_mape:.6f}, CORR={mean_corr:.6f}\n")
+        f.write("test_mean: MAE={:.6f} °C, RMSE={:.6f} °C, MAPE={:.6f}, CORR={:.6f}\n".format(mean_mae, mean_rmse, mean_mape, mean_corr))
         f.write(f"kernels={kern_path}\n")
         f.write(f"beta_sweep={sweep_path}\n")
         f.write(f"metrics_csv={csv_path}\n")
     print(f"[auto] metrics saved to {csv_path}")
-    print(f"[auto] metrics saved to {csv_path}")
-    print(f"[auto] Mean MAE={mean_mae:.3f} °C, RMSE={mean_rmse:.3f} °C, MAPE={mean_mape:.4f},   CORR={mean_corr:.4f}")
+    print(f"[auto] Mean MAE={mean_mae:.3f} °C, RMSE={mean_rmse:.3f} °C, MAPE={mean_mape:.4f}, CORR={mean_corr:.4f}")
     print(f"[auto] summary -> {summary_path}")
-
 
 # --------------------------- CLI ---------------------------
 
 def build_argparser():
-    p = argparse.ArgumentParser(description="Layer-4 (Chip) fast thermal kernels: train/predict/eval/plot/tune/auto (beta-aware training)")
+    p = argparse.ArgumentParser(description="Layer-4 (Chip) fast thermal kernels: train/predict/eval/plot/tune/auto (beta-aware + mirror padding)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     p_tr = sub.add_parser("train", help="Train kernels using all available samples (beta-aware)")
@@ -691,6 +739,8 @@ def build_argparser():
     p_tr.add_argument("--ridge", type=float, default=1e-3, help="Ridge regularization")
     p_tr.add_argument("--beta", type=float, default=0.0, help="Leakage coefficient used during *training*")
     p_tr.add_argument("--ptrace_sid", type=int, default=None, help="Which sample id provides ptrace (default: first found)")
+    p_tr.add_argument("--pad_mode", choices=["none","reflect"], default="reflect", help="Padding mode for FFT (default: reflect)")
+    p_tr.add_argument("--pad_pixels", type=int, default=0, help="Mirror padding pixels on each side before FFT (0=off)")
     p_tr.add_argument("--out", required=True, help="Output npz for kernels")
     p_tr.set_defaults(func=cmd_train)
 
@@ -702,6 +752,8 @@ def build_argparser():
     p_pd.add_argument("--sid", type=int, required=True, help="Sample id to predict")
     p_pd.add_argument("--outdir", required=True, help="Where to save npy predictions")
     p_pd.add_argument("--beta", type=float, default=0.0, help="Leakage linearization coefficient for Layer-4 during inference")
+    p_pd.add_argument("--pad_mode", choices=["none","reflect"], default="reflect", help="Padding mode for FFT (default: reflect)")
+    p_pd.add_argument("--pad_pixels", type=int, default=0, help="Mirror padding pixels on each side before FFT (0=off)")
     p_pd.set_defaults(func=cmd_predict)
 
     p_ev = sub.add_parser("eval", help="Train on a split and evaluate on another split (with GT vs Pred figures, beta-aware training)")
@@ -713,6 +765,8 @@ def build_argparser():
     p_ev.add_argument("--test", required=True, help="Test ids, e.g., 12-14")
     p_ev.add_argument("--figdir", required=True, help="Directory to save figures and trained kernels")
     p_ev.add_argument("--beta", type=float, default=0.0, help="Leakage coefficient used for both training and inference")
+    p_ev.add_argument("--pad_mode", choices=["none","reflect"], default="reflect", help="Padding mode for FFT (default: reflect)")
+    p_ev.add_argument("--pad_pixels", type=int, default=0, help="Mirror padding pixels on each side before FFT (0=off)")
     p_ev.set_defaults(func=cmd_eval)
 
     p_pl = sub.add_parser("plot", help="Make a single GT-vs-Pred comparison figure for a sample id")
@@ -722,6 +776,8 @@ def build_argparser():
     p_pl.add_argument("--kern", required=True, help="Trained kernels npz")
     p_pl.add_argument("--sid", type=int, required=True, help="Sample id to plot")
     p_pl.add_argument("--beta", type=float, default=0.0, help="Leakage coefficient for Layer-4 during inference")
+    p_pl.add_argument("--pad_mode", choices=["none","reflect"], default="reflect", help="Padding mode for FFT (default: reflect)")
+    p_pl.add_argument("--pad_pixels", type=int, default=0, help="Mirror padding pixels on each side before FFT (0=off)")
     p_pl.add_argument("--out", required=True, help="Output image path (e.g., /tmp/sid3_gt_pred.png)")
     p_pl.set_defaults(func=cmd_plot)
 
@@ -733,6 +789,8 @@ def build_argparser():
     p_tb.add_argument("--train", required=True, help="Train ids, e.g., 0-9,11")
     p_tb.add_argument("--val",   required=True, help="Validation ids, e.g., 10,12-14")
     p_tb.add_argument("--grid", default=None, help="Optional: log:min:max:count (e.g., log:1e-9:1e-5:21)")
+    p_tb.add_argument("--pad_mode", choices=["none","reflect"], default="reflect", help="Padding mode for FFT (default: reflect)")
+    p_tb.add_argument("--pad_pixels", type=int, default=0, help="Mirror padding pixels on each side before FFT (0=off)")
     p_tb.add_argument("--outtxt", required=True, help="Where to save the beta sweep table")
     p_tb.set_defaults(func=cmd_tune)
 
@@ -747,6 +805,8 @@ def build_argparser():
     p_aut.add_argument("--grid", default=None, help="Optional: log:min:max:count for beta grid (default includes 0 and logspace 1e-9..1e-5)")
     p_aut.add_argument("--ptrace_sid", type=int, default=None, help="Which sample id provides ptrace; default: first of --train")
     p_aut.add_argument("--kern_out", default=None, help="Output path for trained kernels; default: <figdir>/auto_G_layer4.npz")
+    p_aut.add_argument("--pad_mode", choices=["none","reflect"], default="reflect", help="Padding mode for FFT (default: reflect)")
+    p_aut.add_argument("--pad_pixels", type=int, default=0, help="Mirror padding pixels on each side before FFT (0=off)")
     p_aut.add_argument("--figdir", required=True, help="Directory to save kernels, sweep, figs, summary")
     p_aut.set_defaults(func=cmd_auto)
 

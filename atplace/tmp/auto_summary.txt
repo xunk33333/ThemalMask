@@ -2,5 +2,8 @@ train_ids=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 val_ids=[11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
 test_ids=[11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
 ridge=0.001
-best_beta=3.981071706e-09
-test_metrics:
+best_beta=6.309573445e-09
+test_mean: MAE=2.521034 °C, RMSE=3.143759 °C, MAPE=0.030732, CORR=0.952547
+kernels=./tmp/auto_G_layer4.npz
+beta_sweep=./tmp/auto_beta_sweep.tsv
+metrics_csv=./tmp/metrics_auto_test.csv
